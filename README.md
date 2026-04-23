@@ -9,17 +9,17 @@ This project implements a complete **CI/CD pipeline** for a **microservices arch
 
 ```
                         ┌─────────────────────────────────┐
-                        │         API Gateway (Nginx)      │
+                        │         API Gateway (Nginx)     │
                         └────────┬──────────┬─────────────┘
-                                 │          │          │
+                                 │          │         │
                ┌─────────────────┘    ┌─────┘    ┌────┘
                ▼                      ▼           ▼
-      ┌──────────────┐    ┌──────────────┐   ┌──────────────┐
-      │ user-service │    │product-service│   │order-service │
-      │   (8081)     │    │   (8082)      │   │   (8083)     │
-      └──────┬───────┘    └──────┬───────┘   └──────┬───────┘
-             │                   │                   │
-      ┌──────┘            ┌──────┘            ┌──────┘
+      ┌──────────────┐    ┌───────────────┐  ┌──────────────┐
+      │ user-service │    │product-service│  │order-service │
+      │   (8081)     │    │   (8082)      │  │   (8083)     │
+      └──────┬───────┘    └──────┬────────┘  └──────┬───────┘
+             │                   │                  │
+      ┌──────┘            ┌──────┘            ┌─────┘
       ▼                   ▼                   ▼
    MySQL-User         MySQL-Product       MySQL-Order
 ```
@@ -73,7 +73,7 @@ cicd-microservices-project/
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/cicd-microservices-project.git
+git clone https://github.com/manishbittu0999/cicd-microservices-project.git
 cd cicd-microservices-project
 
 # Build and start all services
@@ -161,4 +161,4 @@ kubectl get pods -n microservices
 
 ## Author
 
-**Manish** | MCA Final Semester | 2024–2025
+**Manish Kumar Gupta** | MCA Final Semester | 2024–2026 | Enrollment Number - O24MCA111558
