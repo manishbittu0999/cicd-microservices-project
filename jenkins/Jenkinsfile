@@ -1,0 +1,264 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_REGISTRY    = 'docker.io'
+        DOCKER_CREDENTIALS = credentials('docker-hub-credentials')
+        DOCKER_IMAGE_PREFIX = "${DOCKER_CREDENTIALS_USR}"
+        GIT_COMMIT_SHORT   = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+        IMAGE_TAG          = "${GIT_COMMIT_SHORT}-${BUILD_NUMBER}"
+        KUBECONFIG         = credentials('kubeconfig')
+        SONAR_TOKEN        = credentials('sonar-token')
+    }
+
+    tools {
+        maven 'Maven-3.9'
+        jdk   'JDK-17'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo '========== Stage: Checkout =========='
+                checkout scm
+                sh 'git log --oneline -5'
+            }
+        }
+
+        stage('Build & Test - All Services') {
+            parallel {
+                stage('User Service') {
+                    steps {
+                        dir('services/user-service') {
+                            sh 'mvn clean test -B'
+                            junit 'target/surefire-reports/*.xml'
+                            jacoco(
+                                execPattern: 'target/jacoco.exec',
+                                classPattern: 'target/classes',
+                                sourcePattern: 'src/main/java'
+                            )
+                        }
+                    }
+                }
+                stage('Product Service') {
+                    steps {
+                        dir('services/product-service') {
+                            sh 'mvn clean test -B'
+                            junit 'target/surefire-reports/*.xml'
+                        }
+                    }
+                }
+                stage('Order Service') {
+                    steps {
+                        dir('services/order-service') {
+                            sh 'mvn clean test -B'
+                            junit 'target/surefire-reports/*.xml'
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Code Quality - SonarQube') {
+            when { branch 'main' }
+            steps {
+                withSonarQubeEnv('SonarQube') {
+                    parallel {
+                        stage('Sonar - user-service') {
+                            steps {
+                                dir('services/user-service') {
+                                    sh '''
+                                        mvn sonar:sonar \
+                                            -Dsonar.projectKey=user-service \
+                                            -Dsonar.projectName="User Service" \
+                                            -Dsonar.token=${SONAR_TOKEN}
+                                    '''
+                                }
+                            }
+                        }
+                        stage('Sonar - product-service') {
+                            steps {
+                                dir('services/product-service') {
+                                    sh '''
+                                        mvn sonar:sonar \
+                                            -Dsonar.projectKey=product-service \
+                                            -Dsonar.token=${SONAR_TOKEN}
+                                    '''
+                                }
+                            }
+                        }
+                        stage('Sonar - order-service') {
+                            steps {
+                                dir('services/order-service') {
+                                    sh '''
+                                        mvn sonar:sonar \
+                                            -Dsonar.projectKey=order-service \
+                                            -Dsonar.token=${SONAR_TOKEN}
+                                    '''
+                                }
+                            }
+                        }
+                    }
+                }
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Package - Maven') {
+            steps {
+                parallel(
+                    'user-service': {
+                        dir('services/user-service') {
+                            sh 'mvn package -DskipTests -B'
+                            archiveArtifacts artifacts: 'target/*.jar', fingerprint: true
+                        }
+                    },
+                    'product-service': {
+                        dir('services/product-service') {
+                            sh 'mvn package -DskipTests -B'
+                            archiveArtifacts artifacts: 'target/*.jar', fingerprint: true
+                        }
+                    },
+                    'order-service': {
+                        dir('services/order-service') {
+                            sh 'mvn package -DskipTests -B'
+                            archiveArtifacts artifacts: 'target/*.jar', fingerprint: true
+                        }
+                    }
+                )
+            }
+        }
+
+        stage('Docker Build & Push') {
+            steps {
+                script {
+                    docker.withRegistry("https://${DOCKER_REGISTRY}", 'docker-hub-credentials') {
+                        def services = ['user-service', 'product-service', 'order-service']
+                        services.each { svc ->
+                            dir("services/${svc}") {
+                                def img = docker.build("${DOCKER_IMAGE_PREFIX}/${svc}:${IMAGE_TAG}")
+                                img.push()
+                                img.push('latest')
+                                echo "Pushed ${DOCKER_IMAGE_PREFIX}/${svc}:${IMAGE_TAG}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Security Scan - Trivy') {
+            steps {
+                script {
+                    def services = ['user-service', 'product-service', 'order-service']
+                    services.each { svc ->
+                        sh """
+                            trivy image --exit-code 0 --severity HIGH,CRITICAL \
+                                --format template --template "@/usr/local/share/trivy/templates/html.tpl" \
+                                -o trivy-${svc}.html \
+                                ${DOCKER_IMAGE_PREFIX}/${svc}:${IMAGE_TAG}
+                        """
+                        publishHTML(target: [
+                            allowMissing: true,
+                            reportDir: '.',
+                            reportFiles: "trivy-${svc}.html",
+                            reportName: "Trivy Report - ${svc}"
+                        ])
+                    }
+                }
+            }
+        }
+
+        stage('Deploy to Staging') {
+            when { branch 'develop' }
+            steps {
+                script {
+                    withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+                        sh """
+                            export KUBECONFIG=${KUBECONFIG}
+                            kubectl config use-context staging
+                            ./scripts/deploy.sh staging ${IMAGE_TAG}
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Integration Tests - Staging') {
+            when { branch 'develop' }
+            steps {
+                sh './scripts/integration-tests.sh staging'
+            }
+        }
+
+        stage('Deploy to Production') {
+            when { branch 'main' }
+            input {
+                message "Deploy to Production?"
+                ok "Yes, deploy!"
+                submitter "admin,devops-lead"
+                parameters {
+                    string(name: 'DEPLOY_NOTES', defaultValue: '', description: 'Deployment notes')
+                }
+            }
+            steps {
+                script {
+                    withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+                        sh """
+                            export KUBECONFIG=${KUBECONFIG}
+                            kubectl config use-context production
+                            ./scripts/deploy.sh production ${IMAGE_TAG}
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Verify Production') {
+            when { branch 'main' }
+            steps {
+                sh './scripts/smoke-tests.sh production'
+            }
+        }
+    }
+
+    post {
+        always {
+            echo 'Pipeline completed. Cleaning up workspace...'
+            cleanWs()
+        }
+        success {
+            echo "Build ${BUILD_NUMBER} succeeded!"
+            slackSend(
+                color: 'good',
+                message: "SUCCESS: Job '${JOB_NAME}' [${BUILD_NUMBER}] - Tag: ${IMAGE_TAG} (${BUILD_URL})"
+            )
+            emailext(
+                subject: "Jenkins SUCCESS: ${JOB_NAME} #${BUILD_NUMBER}",
+                body: "Build succeeded. Tag: ${IMAGE_TAG}. See ${BUILD_URL}",
+                to: 'devops@example.com'
+            )
+        }
+        failure {
+            echo "Build ${BUILD_NUMBER} failed!"
+            slackSend(
+                color: 'danger',
+                message: "FAILURE: Job '${JOB_NAME}' [${BUILD_NUMBER}] (${BUILD_URL})"
+            )
+            emailext(
+                subject: "Jenkins FAILURE: ${JOB_NAME} #${BUILD_NUMBER}",
+                body: "Build failed. Check ${BUILD_URL} for details.",
+                to: 'devops@example.com'
+            )
+        }
+        unstable {
+            slackSend(
+                color: 'warning',
+                message: "UNSTABLE: Job '${JOB_NAME}' [${BUILD_NUMBER}] (${BUILD_URL})"
+            )
+        }
+    }
+}

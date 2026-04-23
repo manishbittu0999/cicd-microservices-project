@@ -1,0 +1,44 @@
+# Maven
+target/
+*.jar
+*.war
+*.ear
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+.classpath
+.project
+.settings/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+chat.md
+
+# Docker
+.docker/
+
+# Kubernetes secrets (never commit real secrets)
+*-secret.yaml
+kubeconfig
+
+# Environment files
+.env
+.env.*
+
+# Test output
+surefire-reports/
+jacoco.exec
+trivy-*.html
+/tmp/
